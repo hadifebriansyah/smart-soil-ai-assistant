@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <Wire.h>
 #include <WiFi.h>
+#include <HTTPClient.h>
 #include <time.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
@@ -11,23 +12,37 @@
 #define I2C_SDA 8
 #define I2C_SCL 9
 
-// Kredensial WiFi Hotspot
+// 1. WAJIB DIISI: Kredensial WiFi Hotspot
 const char* WIFI_SSID = "*_*";
 const char* WIFI_PASSWORD = "mozzadmeow802017";
 
-// Daftar nama Early Backers (patungan Rp10.000) untuk layar booting
+// 2. WAJIB DIISI: IPv4 Address laptop dari hasil ipconfig
+const char* SERVER_IP = "10.164.189.136";
+const int SERVER_PORT = 8000;
+
+// 3. Daftar nama Early Backers
 const char* EARLY_BACKERS[] = {
-  "@Daffa Naufal Hanan",
-  "@Muhammad Fajri Putra Laksono"
+  "@Daffa Naufal Hanifan",
+  "@Fajri Botol"
 };
 const int BACKER_COUNT = sizeof(EARLY_BACKERS) / sizeof(EARLY_BACKERS[0]);
 
-// Konfigurasi NTP Waktu Indonesia Barat (UTC+7)
 const char* NTP_SERVER = "pool.ntp.org";
 const long GMT_OFFSET_SEC = 7 * 3600;
 const int DAYLIGHT_OFFSET_SEC = 0;
 
 Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, OLED_RESET);
+
+unsigned long lastSendTime = 0;
+unsigned long lastReconnectAttempt = 0;
+const unsigned long SEND_INTERVAL = 5000;
+
+float simSoil = 64.5;
+float simTemp = 28.2;
+float simHum = 71.0;
+float simPress = 1009.2;
+float simLux = 450.0;
+int lastHttpCode = 0;
 
 void showBootScreen() {
   display.clearDisplay();
@@ -35,7 +50,7 @@ void showBootScreen() {
   display.setTextColor(SSD1306_WHITE);
 
   display.setCursor(10, 2);
-  display.println("SMART SOIL AI v1.1");
+  display.println("SMART SOIL AI v1.2");
   display.drawLine(0, 12, 127, 12, SSD1306_WHITE);
 
   display.setCursor(0, 16);
@@ -48,7 +63,7 @@ void showBootScreen() {
   }
 
   display.display();
-  delay(3500);
+  delay(2500);
 }
 
 void connectWiFi() {
@@ -60,10 +75,11 @@ void connectWiFi() {
   display.display();
 
   WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
 
   int attempts = 0;
-  while (WiFi.status() != WL_CONNECTED && attempts < 20) {
+  while (WiFi.status() != WL_CONNECTED && attempts < 24) {
     delay(500);
     display.print(".");
     display.display();
@@ -73,6 +89,35 @@ void connectWiFi() {
   if (WiFi.status() == WL_CONNECTED) {
     configTime(GMT_OFFSET_SEC, DAYLIGHT_OFFSET_SEC, NTP_SERVER);
   }
+}
+
+void sendTelemetry() {
+  if (WiFi.status() != WL_CONNECTED) {
+    lastHttpCode = -99; // Penanda khusus WiFi terputus
+    return;
+  }
+
+  simSoil = 62.0 + (random(0, 60) / 10.0);
+  simTemp = 27.5 + (random(0, 20) / 10.0);
+  simHum  = 68.0 + (random(0, 60) / 10.0);
+  simLux  = 420.0 + random(0, 80);
+
+  HTTPClient http;
+  String url = String("http://") + SERVER_IP + ":" + String(SERVER_PORT) + "/api/telemetry";
+  http.setTimeout(3000);
+  http.begin(url);
+  http.addHeader("Content-Type", "application/json");
+
+  char jsonPayload[220];
+  snprintf(
+    jsonPayload,
+    sizeof(jsonPayload),
+    "{\"device_id\":\"esp32s3-soil-node\",\"soil_moisture\":%.1f,\"temperature\":%.1f,\"humidity\":%.1f,\"pressure\":%.1f,\"light_lux\":%.1f}",
+    simSoil, simTemp, simHum, simPress, simLux
+  );
+
+  lastHttpCode = http.POST(jsonPayload);
+  http.end();
 }
 
 void setup() {
@@ -90,6 +135,18 @@ void setup() {
 }
 
 void loop() {
+  // Coba sambung ulang otomatis setiap 10 detik jika WiFi terputus
+  if (WiFi.status() != WL_CONNECTED && millis() - lastReconnectAttempt >= 10000) {
+    lastReconnectAttempt = millis();
+    WiFi.disconnect();
+    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  }
+
+  if (millis() - lastSendTime >= SEND_INTERVAL) {
+    lastSendTime = millis();
+    sendTelemetry();
+  }
+
   display.clearDisplay();
   display.setTextSize(1);
   display.setTextColor(SSD1306_WHITE);
@@ -105,31 +162,40 @@ void loop() {
   }
   display.drawLine(0, 10, 127, 10, SSD1306_WHITE);
 
-  // Baris 2: Jam Real-Time WIB dari NTP
+  // Baris 2: Jam WIB
   struct tm timeinfo;
-  display.setCursor(0, 15);
+  display.setCursor(0, 14);
   if (getLocalTime(&timeinfo, 100)) {
     display.printf("WIB : %02d:%02d:%02d", timeinfo.tm_hour, timeinfo.tm_min, timeinfo.tm_sec);
   } else {
     display.print("WIB : Sinkronisasi...");
   }
 
-  // Baris 3: Alamat IP Lokal
-  display.setCursor(0, 27);
+  // Baris 3: Simulasi Sensor
+  display.setCursor(0, 26);
+  display.printf("Soil: %.1f%% | %.1fC", simSoil, simTemp);
+
+  // Baris 4: Status Koneksi API
+  display.setCursor(0, 38);
+  if (lastHttpCode == 200) {
+    display.print("API : [200 OK]");
+  } else if (lastHttpCode == -99) {
+    display.print("API : [NO WIFI]");
+  } else if (lastHttpCode == 0) {
+    display.print("API : [Menunggu...]");
+  } else {
+    display.printf("API : [ERR %d]", lastHttpCode);
+  }
+
+  // Baris 5: IP ESP32
+  display.setCursor(0, 51);
   if (WiFi.status() == WL_CONNECTED) {
     display.print("IP  : ");
     display.println(WiFi.localIP());
   } else {
-    display.println("IP  : Tidak terhubung");
+    display.print("IP  : Tidak terhubung");
   }
 
-  // Baris 4: PSRAM & Status I2C
-  display.setCursor(0, 39);
-  display.printf("RAM : %.1f MB PSRAM", ESP.getPsramSize() / (1024.0 * 1024.0));
-
-  display.setCursor(0, 52);
-  display.print("I2C : OLED Ready");
-
   display.display();
-  delay(500);
+  delay(250);
 }
