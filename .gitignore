@@ -1,0 +1,19 @@
+# PlatformIO & Embedded
+.pio/
+.vscode/
+
+# Python Backend
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+
+# Web Frontend
+node_modules/
+.next/
+out/
+
+# OS Files
+.DS_Store
+Thumbs.db
